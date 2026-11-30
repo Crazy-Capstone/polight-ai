@@ -49,6 +49,7 @@ STATUS_GUIDANCE: dict[CertificateStatus, str] = {
 RECOMMENDATION = (
     "저는 특정 보험사·상품·카드의 추천이나 비교, 순위 안내를 해드리지 않아요."
 )
+PERSONAL_CONTRACT_NOTICE = "개인 계약의 보장 여부나 보험금액은 증권과 약관을 확인하지 않고 판단할 수 없어요."
 WHO_AM_I = "저는 여행자보험 증권을 쉽게 알려주는 포포예요."
 CONCEPT_QUALIFIER = "구체적인 조건과 금액은 보험사·상품마다 달라요."
 
@@ -304,10 +305,13 @@ def _respond(
     history=(),
     contextual: bool = True,
     recommendation_requested: bool = False,
+    personal_contract_question: bool = False,
 ) -> UninsuredAnswer:
     body = fallback
     if contextual and intent in CONTEXTUAL_INTENTS:
         body = _contextual_answer(intent, question, history, fallback)
+    if personal_contract_question:
+        body = f"{body}\n\n{PERSONAL_CONTRACT_NOTICE}"
     if recommendation_requested:
         body = f"{body}\n\n{RECOMMENDATION}"
     return UninsuredAnswer(intent, _finish(body, status), contacts)
@@ -372,12 +376,11 @@ def answer_uninsured(question: str, status: CertificateStatus, history=()) -> Un
             "다치셨다면 먼저 안전한 곳으로 이동하세요. 위급하거나 상태가 걱정되면 "
             "현지 긴급전화나 의료기관에 바로 연락해 도움을 받으세요."
         )
-        if _has(q, "보험", "보장", "청구"):
-            fallback += " 개인 계약의 보장 여부와 금액은 증권을 확인해야 해요."
         return _respond(
             "EMERGENCY_MEDICAL", question, status, fallback,
             contacts=("HOSPITAL",), history=history,
             recommendation_requested=recommendation_requested,
+            personal_contract_question=_has(q, "보험", "보장", "보험금", "금액", "얼마", "청구", "보상"),
         )
 
     if _has(q, "도난당", "훔쳐", "털렸", "소매치기당", "분실했", "잃어버렸", "잃어버렸어", "여권을 잃", "여권 분실"):
@@ -389,12 +392,11 @@ def answer_uninsured(question: str, status: CertificateStatus, history=()) -> Un
         contacts: tuple[ContactKind, ...] = ("POLICE",) if is_theft else ()
         if _has(q, "여권"):
             contacts = ("POLICE", "EMBASSY") if is_theft else ("EMBASSY",)
-        if _has(q, "보험", "보장", "청구"):
-            fallback += " 개인 계약의 보장 여부나 금액은 여기서 판단할 수 없어요."
         return _respond(
             "EMERGENCY_THEFT_OR_LOSS", question, status, fallback,
             contacts=contacts, history=history,
             recommendation_requested=recommendation_requested,
+            personal_contract_question=_has(q, "보험", "보장", "보험금", "금액", "얼마", "청구", "보상"),
         )
 
     if _has(q, "폭행", "체포", "구금", "경찰 불러", "경찰서 어디", "신고해야"):
