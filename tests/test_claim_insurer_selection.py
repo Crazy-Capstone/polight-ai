@@ -78,7 +78,7 @@ def test_pg_lookup_is_scoped_to_exact_terms_id(monkeypatch):
 
 
 def test_local_link_keeps_carrot_separate_from_underwriter():
-    result = resolve_claim_insurer('carrot_travel_overseas_20260715', FileVectorRepository())
+    result = resolve_claim_insurer('carrot_travel_overseas_20250901', FileVectorRepository())
     assert result.insurer['id'] == 'carrot'
     assert resolve_claim_insurer('unknown-id', FileVectorRepository()).status == 'INSURER_NOT_FOUND'
 
