@@ -186,6 +186,8 @@ def test_certificate_pdf_is_deleted_even_on_failure(captured, tmp_path, monkeypa
 # 약관은 반대다. 재분석에 대비해 남긴다. 개인정보가 아니고 다시 받으면 과금된다.
 def test_terms_pdf_is_kept(tmp_path, monkeypatch):
     pdf = make_pdf(tmp_path / "terms.pdf", pages=160)
+    archive = tmp_path / "raw-pdfs"
+    monkeypatch.setattr(analysis_service, "RAW_PDF_DIR", archive)
     monkeypatch.setattr(analysis_service, "_download_pdf", lambda url, doc_id: pdf)
     monkeypatch.setattr(analysis_service, "parse_and_chunk", lambda p, scope=None: [])
     monkeypatch.setattr(analysis_service, "embed_chunks", lambda chunks: {})
@@ -198,7 +200,8 @@ def test_terms_pdf_is_kept(tmp_path, monkeypatch):
     request = AnalysisStartRequest.model_validate({**BASE, "documentType": "TERMS"})
     analysis_service.process_analysis(request, repository=FakeRepo())
 
-    assert pdf.exists(), "약관까지 지우면 재분석 때 다시 과금된다"
+    assert (archive / f"{BASE['documentId']}.pdf").exists(), "약관을 재분석용 경로에 보관해야 한다"
+    assert not pdf.exists(), "임시 다운로드 원본은 정리해야 한다"
 
 
 # 실패 콜백은 나가야 한다. 다만 실린 문구는 사용자용이어야 한다.

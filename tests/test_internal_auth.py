@@ -26,7 +26,16 @@ ANALYSIS_BODY = {
     "userId": "u-1",
     "tripId": "t-1",
 }
-QUERY_BODY = {"userId": "u-1", "tripId": "t-1", "documentId": "doc-1", "question": "질문"}
+# 인증 테스트는 API 키 검사만 확인한다. UNREGISTERED 자기소개 요청은 정적
+# 응답 경로를 타므로 Upstage 키나 외부 임베딩 API에 의존하지 않는다.
+QUERY_BODY = {
+    "userId": "u-1",
+    "tripId": None,
+    "documentId": "doc-1",
+    "question": "너 누구야?",
+    "certificateStatus": "UNREGISTERED",
+    "termsId": None,
+}
 
 # /internal 아래 모든 엔드포인트. 새로 추가하면 여기에도 넣어야 한다.
 INTERNAL_ENDPOINTS = [

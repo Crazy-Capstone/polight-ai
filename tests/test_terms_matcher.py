@@ -142,6 +142,11 @@ def test_registry_ids_point_to_real_chunk_files():
     from pathlib import Path
 
     chunks_dir = Path(__file__).resolve().parents[1] / "data" / "chunks"
+    # 청크 산출물은 .gitignore 대상이며 CI 체크아웃에는 포함되지 않는다.
+    # 로컬/배포 데이터가 준비된 환경에서는 아래 무결성 검사를 그대로 수행한다.
+    if not chunks_dir.exists() or not any(chunks_dir.glob("*_chunks.json")):
+        pytest.skip("생성된 약관 청크 데이터가 없어 레지스트리-파일 연결 검사를 건너뜁니다")
+
     missing = [
         entry["id"]
         for entry in load_registry()
