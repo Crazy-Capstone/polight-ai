@@ -93,7 +93,7 @@ def test_out_of_scope_question_returns_before_embedding_or_rag(client, monkeypat
     ).json()
 
     assert body["sources"] == []
-    assert "도와드리기 어려워요" in body["answer"]
+    assert body["answer"] == "저는 여행자보험과 여행 중 사고 대처를 안내해 드려요. 이 질문은 도와드리기 어렵지만, 보험·약관이나 사고 대응은 도와드릴 수 있어요."
 
 
 def test_generated_forbidden_advice_is_replaced_and_sources_are_removed(client, fake_repo, monkeypatch):

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 from collections.abc import Callable, Sequence
 
+from app.services.claim_incident_classifier import is_claim_document_turn
 
 _CONTACTS = {"HOSPITAL", "POLICE", "EMBASSY"}
 
@@ -217,6 +218,11 @@ def route_insured_question(
 
     mixed_topic = _contains(q, _GENERAL_OFF_TOPIC)
     has_domain = _contains(q, _DOMAIN_TERMS)
+    if not mixed_topic and is_claim_document_turn(q, list(history)):
+        # A short answer to a claim-document clarification (for example,
+        # "병원 갔어요") belongs to the existing claim flow; don't ask a
+        # second, unrelated intent classifier to reinterpret it.
+        return QuestionRoute("CLAIM_DOCUMENTS_GENERAL")
     is_short_follow_up = len(re.sub(r"\s+", "", q)) <= 32 and prior_domain
     if has_domain and not mixed_topic and not is_short_follow_up:
         # Direct travel-insurance/claim questions keep the normal RAG path.
