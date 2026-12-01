@@ -59,7 +59,7 @@ def test_unregistered_request_accepts_null_trip_and_returns_contextual_reply(mon
     assert "접수 내용을 보관하세요" in response.answer
     assert "보험사·상품마다 달라요" in response.answer
     assert uninsured_chat.AI_NOTICE in response.answer
-    assert "[증권 등록하기]" in response.answer
+    assert "[증권 등록하기]" not in response.answer
 
 
 def test_unsafe_generated_amount_uses_reviewed_fallback(monkeypatch):
@@ -92,7 +92,7 @@ def test_theft_with_personal_coverage_question_keeps_fixed_boundary(monkeypatch)
 
     assert uninsured_chat.PERSONAL_CONTRACT_NOTICE in result.answer
     assert "보험사·상품마다 달라요" in result.answer
-    assert "[증권 등록하기]" in result.answer
+    assert "[증권 등록하기]" not in result.answer
 
 
 def test_recommendation_is_fixed_without_answer_generation(monkeypatch):
@@ -107,7 +107,7 @@ def test_recommendation_is_fixed_without_answer_generation(monkeypatch):
 
     assert result.intent == "RECOMMENDATION"
     assert "추천이나 비교" in result.answer
-    assert "[증권 등록하기]" in result.answer
+    assert "[증권 등록하기]" not in result.answer
 
 
 @pytest.mark.parametrize(

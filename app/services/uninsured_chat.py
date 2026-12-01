@@ -41,7 +41,7 @@ UninsuredIntent = Literal[
 AI_NOTICE = "AI가 생성한 참고용 답변이에요. 정확한 내용은 가입하신 보험사에 확인해 주세요."
 
 STATUS_GUIDANCE: dict[CertificateStatus, str] = {
-    "UNREGISTERED": "가입하신 증권을 올려주시면 보장 내용을 쉽게 확인해 드릴게요. [증권 등록하기]",
+    "UNREGISTERED": "가입하신 증권을 올려주시면 보장 내용을 쉽게 확인해 드릴게요.",
     "ANALYZING": "증권을 확인하고 있어요. 완료되면 가입하신 상품 기준으로 알려드릴게요.",
     "FAILED": "증권 분석에 실패했어요. 다시 올려주시면 확인해 드릴게요. [다시 올리기]",
 }
