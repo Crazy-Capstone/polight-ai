@@ -33,8 +33,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Run uninsured chat regression tests
-        run: python -m pytest -q -rs tests/test_uninsured_chat.py
+      - name: Run privacy outbound regression tests
+        run: >-
+          python -m pytest -q -rs
+          tests/test_openai_outbound_privacy.py
+          tests/test_pii_redaction.py
+          tests/test_privacy_log_safety.py
 
       - name: Run full test suite
         run: python -m pytest -q -rs
