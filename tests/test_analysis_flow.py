@@ -60,7 +60,9 @@ def captured_callbacks(monkeypatch):
     return calls
 
 
-def test_start_analysis_returns_202_immediately(client):
+def test_start_analysis_returns_202_immediately(client, monkeypatch):
+    # TestClient waits for BackgroundTasks, so avoid a real download in this API contract test.
+    monkeypatch.setattr("app.api.routes.analysis.process_analysis", lambda *_args: None)
     response = client.post("/internal/analysis", json=REQUEST.model_dump(by_alias=True))
 
     assert response.status_code == 202

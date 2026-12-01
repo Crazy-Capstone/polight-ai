@@ -63,7 +63,17 @@ def test_rejects_wrong_key(secured_client, path, body):
 
 
 @pytest.mark.parametrize("path,body", INTERNAL_ENDPOINTS)
-def test_accepts_correct_key(secured_client, path, body):
+def test_accepts_correct_key(secured_client, path, body, monkeypatch):
+    # These assertions cover router authentication only; do not call external AI providers.
+    if path == "/internal/analysis":
+        monkeypatch.setattr("app.api.routes.analysis.process_analysis", lambda *_args: None)
+    else:
+        from app.schemas.rag import RagQueryResponse
+
+        monkeypatch.setattr(
+            "app.api.routes.rag.answer_question",
+            lambda *_args: RagQueryResponse(answer="테스트 응답", sources=[]),
+        )
     response = secured_client.post(path, json=body, headers={HEADER_NAME: KEY})
 
     assert response.status_code != 401
@@ -86,7 +96,14 @@ def test_error_message_does_not_leak_reason(secured_client):
 
 # 키가 없으면 통과시킨다. 로컬 개발과 테스트에서 매번 키를 넣게 하면 번거롭다.
 # 대신 배포 환경(SPRING_BASE_URL이 있는 상태)에서는 기동을 막는다.
-def test_passes_through_when_key_not_configured(client):
+def test_passes_through_when_key_not_configured(client, monkeypatch):
+    from app.schemas.rag import RagQueryResponse
+
+    # This test verifies authentication behavior, not embedding-provider credentials.
+    monkeypatch.setattr(
+        "app.api.routes.rag.answer_question",
+        lambda *_args: RagQueryResponse(answer="테스트 응답", sources=[]),
+    )
     assert client.post("/internal/rag/query", json=QUERY_BODY).status_code != 401
 
 
