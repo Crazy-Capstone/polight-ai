@@ -14,6 +14,8 @@ from app.services.claim_incident_classifier import (
     is_claim_document_turn, classify_claim_incident, claim_clarification,
 )
 from app.services.uninsured_chat import answer_uninsured
+from app.services.uninsured_chat import _classify_ambiguous
+from app.services.chat_harness import contains_forbidden_advice, route_insured_question
 from app.services.answer_providers import generate
 from app.services.bm25 import reciprocal_rank_fusion
 from app.services.embedding_service import embed_query
@@ -293,6 +295,28 @@ def answer_question(
         {"role": "user" if t.sender == "USER" else "assistant", "content": t.content}
         for t in request.history
     ]
+    # Completed-certificate and legacy requests use the same scope and hard
+    # boundaries as the uninsured path. Only ambiguous questions reach the
+    # label-only classifier; safe, in-scope policy questions continue to RAG.
+    route = route_insured_question(
+        request.question,
+        turns,
+        classifier=_classify_ambiguous,
+    )
+    if route.answer is not None:
+        return RagQueryResponse(
+            answer=route.answer,
+            suggested_contacts=list(route.suggested_contacts),
+            sources=[],
+            claim_documents=[],
+        )
+
+    def add_emergency_context(answer: str, contacts=()) -> tuple[str, list[str]]:
+        combined_contacts = list(dict.fromkeys((*route.suggested_contacts, *contacts)))
+        if route.emergency_prefix and route.emergency_prefix not in answer:
+            answer = f"{route.emergency_prefix}\n\n{answer}"
+        return answer, combined_contacts
+
     claim_document_question = is_claim_document_turn(request.question, turns)
     # 보험사 선택은 약관 청크 검색 성공 여부와 독립적이다.
     # 분류 결과를 이용한 실제 서류 목록 응답은 후속 단계에서 연결한다.
@@ -306,10 +330,16 @@ def answer_question(
         incident_context = classify_claim_incident(request.question, turns)
         clarification = claim_clarification(incident_context, insurer_selection)
         if clarification:
-            return RagQueryResponse(answer=clarification, sources=[], claim_documents=[])
+            answer, contacts = add_emergency_context(clarification)
+            return RagQueryResponse(
+                answer=answer, suggested_contacts=contacts, sources=[], claim_documents=[]
+            )
         claim_document_question = bool(incident_context and incident_context.is_claim_document_question)
         if claim_document_question:
-            return build_claim_document_response(insurer_selection, incident_context)
+            result = build_claim_document_response(insurer_selection, incident_context)
+            result.answer, contacts = add_emergency_context(result.answer, result.suggested_contacts)
+            result.suggested_contacts = contacts
+            return result
 
     # 약관을 못 찾은 여행이면 terms_id가 없다(백엔드 matched_terms_id가 NONE).
     # 공용 약관은 terms_id로만 검색되므로, 없으면 검색·임베딩을 통째로 건너뛴다.
@@ -325,7 +355,8 @@ def answer_question(
         # 근거 없이 답한 질의를 세어 둔다. 어느 약관이 필요한지는 요청에 없어
         # 알 수 없지만, 이 빈도가 곧 "약관을 못 갖춰서 생기는 손해"의 크기다.
         terms_watch.record_missing_terms_id()
-        return RagQueryResponse(answer=NO_EVIDENCE_ANSWER, sources=[])
+        answer, contacts = add_emergency_context(NO_EVIDENCE_ANSWER)
+        return RagQueryResponse(answer=answer, suggested_contacts=contacts, sources=[])
 
     # 검색에 쓸 질문과 답변에 쓸 질문을 나눈다.
     #
@@ -386,7 +417,8 @@ def answer_question(
     candidates = drop_toc_hits(candidates)
 
     if not candidates:
-        return RagQueryResponse(answer=NO_EVIDENCE_ANSWER, sources=[])
+        answer, contacts = add_emergency_context(NO_EVIDENCE_ANSWER)
+        return RagQueryResponse(answer=answer, suggested_contacts=contacts, sources=[])
 
     hits = mmr_select(candidates, top_k=settings.top_k, lambda_=settings.mmr_lambda)
     hits = attach_related_chunks(hits, repository)
@@ -419,8 +451,23 @@ def answer_question(
     # 그릴 수 있고, 그러면 방금 만든 약관 답변이 사라진다. 자세한 이유는
     # RagQueryResponse.suggested_contacts 주석.
     answer, contacts = split_contact_tag(answer)
+    answer, contacts = add_emergency_context(answer, contacts)
     if contacts:
         logger.info("현지 연락처 안내를 함께 보냅니다: %s", ", ".join(contacts))
+
+    # Last line of defense for both certificate states. On a violation, discard
+    # model prose and citations rather than returning potentially unsafe text.
+    if contains_forbidden_advice(answer):
+        logger.warning("생성 답변이 공통 안전 검사에 걸려 안전 안내로 대체합니다")
+        return RagQueryResponse(
+            answer=(
+                "답변 범위를 벗어날 수 있어 구체적인 조언은 드리기 어려워요. "
+                "여행 중 긴급 상황이면 현지 긴급전화나 관련 기관에 연락해 주세요."
+            ),
+            suggested_contacts=contacts,
+            sources=[],
+            claim_documents=[],
+        )
 
     # 답변이 실제로 인용한 근거를 표시해 둔다.
     #
