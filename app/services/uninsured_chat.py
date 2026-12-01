@@ -15,6 +15,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from app.services.answer_providers import generate_json
+from app.services.chat_harness import contains_forbidden_advice, is_recommendation_request
+from app.services.pii_redaction import redact_pii
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,7 @@ UninsuredIntent = Literal[
 AI_NOTICE = "AI가 생성한 참고용 답변이에요. 정확한 내용은 가입하신 보험사에 확인해 주세요."
 
 STATUS_GUIDANCE: dict[CertificateStatus, str] = {
-    "UNREGISTERED": "가입하신 증권을 올려주시면 보장 내용을 쉽게 확인해 드릴게요. [증권 등록하기]",
+    "UNREGISTERED": "가입하신 증권을 올려주시면 보장 내용을 쉽게 확인해 드릴게요.",
     "ANALYZING": "증권을 확인하고 있어요. 완료되면 가입하신 상품 기준으로 알려드릴게요.",
     "FAILED": "증권 분석에 실패했어요. 다시 올려주시면 확인해 드릴게요. [다시 올리기]",
 }
@@ -157,38 +159,7 @@ def _status_suffix(status: CertificateStatus) -> str:
 
 
 def _is_recommendation_request(question: str, history=()) -> bool:
-    recommendation_words = (
-        "추천", "비교", "순위", "더 나아", "더 좋아", "더 괜찮", "뭐가 나아",
-        "어떤 게", "어떤게", "어디가", "골라", "제일 좋은", "가장 좋은",
-        "베스트", "가입 링크", "top1", "1위", "보장 잘", "혜택 좋은",
-        "가성비", "고를까", "뭐로 가입", "선택하는 게 유리", "어느 회사",
-    )
-    insurance_context = ("보험", "보험사", "상품", "카드", "삼성화재", "현대해상", "메리츠", "캐롯", "한화손해보험", "kb손해보험", "db손해보험")
-    if _has(question, *recommendation_words) and _has(question, *insurance_context):
-        return True
-
-    # Preserve a refusal across short follow-ups such as "그럼 하나만 골라줘".
-    recent = list(history)[-6:]
-    previous_context = " ".join(
-        (turn.get("content", "") if isinstance(turn, dict) else getattr(turn, "content", ""))
-        for turn in recent
-    ).lower()
-    has_recommendation_context = (
-        _has(previous_context, *insurance_context)
-        and _has(previous_context, "추천", "비교", "순위", "골라", "보험사", "상품")
-    )
-    follow_up = _has(
-        question,
-        "하나만", "한 개만", "골라", "정해", "다른 상품", "다른 보험",
-        "다른 걸", "다른 거", "어느 걸", "어느 게", "둘 중", "다시 추천",
-        "뭐가 좋", "뭐가 나아", "더 나은", "추천해",
-    )
-    asks_about_a_specific_topic = _has(
-        question,
-        "자기부담", "면책", "특약", "분실과 도난", "도난과 분실", "청구 서류",
-        "필요 서류", "긴급번호", "병원", "경찰", "사고", "다쳤", "여권",
-    )
-    return has_recommendation_context and follow_up and not asks_about_a_specific_topic
+    return is_recommendation_request(question, history)
 
 
 def _may_need_ai_classification(question: str) -> bool:
@@ -234,14 +205,17 @@ _UNSAFE_ANSWER_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern i
     r"(?:필수 서류|반드시 제출|없으면 청구(?:가|할 수) 없|청구가 어려워)",
     r"(?:현재 위치|가까운|근처|주변|가장 가까운|거리|주소|지도 링크|구글맵)",
     r"(?:삼성화재|현대해상|메리츠|캐롯|한화손해보험|kb손해보험|db손해보험)",
-    r"(?:AI가 생성한 참고용|증권 등록하기|다시 올리기)",
+    r"(?:AI\uac00 \uc0dd\uc131\ud55c \ucc38\uace0\uc6a9|\[\s*\uc99d\uad8c\s*(?:\ud655\uc778|\ub4f1\ub85d)\ud558\uae30\s*\]|\uc99d\uad8c\s*\ub4f1\ub85d\ud558\uae30|\ub2e4\uc2dc \uc62c\ub9ac\uae30)",
 ))
 
 
 def _is_safe_generated_answer(answer: str) -> bool:
     if not answer or len(answer) > 900:
         return False
-    return not any(pattern.search(answer) for pattern in _UNSAFE_ANSWER_PATTERNS)
+    return (
+        not contains_forbidden_advice(answer)
+        and not any(pattern.search(answer) for pattern in _UNSAFE_ANSWER_PATTERNS)
+    )
 
 
 def _append_intent_qualifier(intent: str, answer: str) -> str:
@@ -317,7 +291,7 @@ def _respond(
     return UninsuredAnswer(intent, _finish(body, status), contacts)
 
 
-def _classify_ambiguous(question: str) -> UninsuredIntentResult:
+def _classify_ambiguous(question: str, history=()) -> UninsuredIntentResult:
     """Ask a low-cost model for labels only; never use its text as the answer."""
     try:
         # A city/country followed by a Korean location particle is not needed to
@@ -339,9 +313,28 @@ def _classify_ambiguous(question: str) -> UninsuredIntentResult:
             redact_location,
             question,
         )
+        safe_history = []
+        for turn in list(history)[-4:]:
+            if isinstance(turn, dict):
+                sender = turn.get("sender", turn.get("role", "USER"))
+                content = turn.get("content", "")
+            else:
+                sender = getattr(turn, "sender", getattr(turn, "role", "USER"))
+                content = getattr(turn, "content", "")
+            sender = str(sender).upper()
+            if sender not in {"USER", "ASSISTANT"}:
+                continue
+            safe_history.append({
+                "sender": sender,
+                "content": _redact_location_mentions(redact_pii(str(content)))[:400],
+            })
+
         raw, _ = generate_json(
             CLASSIFIER_PROMPT,
-            json.dumps({"question": classification_question}, ensure_ascii=False),
+            json.dumps({
+                "question": _redact_location_mentions(redact_pii(classification_question)),
+                "history": safe_history,
+            }, ensure_ascii=False),
             provider_name="openai-41mini",
         )
         result = UninsuredIntentResult.model_validate_json(raw)
@@ -477,7 +470,7 @@ def answer_uninsured(question: str, status: CertificateStatus, history=()) -> Un
     # Clear keyword cases above are classified locally. Ambiguous supported
     # questions use AI for a constrained label, then a separate bounded answer.
     if _may_need_ai_classification(q):
-        classified = _classify_ambiguous(question)
+        classified = _classify_ambiguous(question, history)
         intent = classified.intent
         contacts = tuple(dict.fromkeys(classified.suggested_contacts))
 

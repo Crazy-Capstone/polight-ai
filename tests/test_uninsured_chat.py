@@ -59,7 +59,24 @@ def test_unregistered_request_accepts_null_trip_and_returns_contextual_reply(mon
     assert "접수 내용을 보관하세요" in response.answer
     assert "보험사·상품마다 달라요" in response.answer
     assert uninsured_chat.AI_NOTICE in response.answer
-    assert "[증권 등록하기]" in response.answer
+    assert "[증권 등록하기]" not in response.answer
+
+
+@pytest.mark.parametrize("cta", ["[\uC99D\uAD8C\uD655\uC778\uD558\uAE30]", "[\uC99D\uAD8C \uB4F1\uB85D\uD558\uAE30]"])
+def test_generated_registration_button_is_rejected(monkeypatch, cta):
+    monkeypatch.setattr(
+        uninsured_chat, "generate_json",
+        lambda *args, **kwargs: _json_answer(f"안전하게 신고해 주세요. {cta}"),
+    )
+
+    result = uninsured_chat.answer_uninsured(
+        "\uD734\uB300\uD3F0\uC744 \uB3C4\uB09C\uB2F9\uD588\uC5B4\uC694.",
+        "UNREGISTERED",
+    )
+
+    assert cta not in result.answer
+    assert "[\uC99D\uAD8C\uD655\uC778\uD558\uAE30]" not in result.answer
+    assert "[\uC99D\uAD8C \uB4F1\uB85D\uD558\uAE30]" not in result.answer
 
 
 def test_unsafe_generated_amount_uses_reviewed_fallback(monkeypatch):
@@ -92,7 +109,7 @@ def test_theft_with_personal_coverage_question_keeps_fixed_boundary(monkeypatch)
 
     assert uninsured_chat.PERSONAL_CONTRACT_NOTICE in result.answer
     assert "보험사·상품마다 달라요" in result.answer
-    assert "[증권 등록하기]" in result.answer
+    assert "[증권 등록하기]" not in result.answer
 
 
 def test_recommendation_is_fixed_without_answer_generation(monkeypatch):
@@ -107,7 +124,7 @@ def test_recommendation_is_fixed_without_answer_generation(monkeypatch):
 
     assert result.intent == "RECOMMENDATION"
     assert "추천이나 비교" in result.answer
-    assert "[증권 등록하기]" in result.answer
+    assert "[증권 등록하기]" not in result.answer
 
 
 @pytest.mark.parametrize(

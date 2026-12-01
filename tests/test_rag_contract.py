@@ -82,6 +82,32 @@ def test_no_evidence_returns_explicit_message(client, fake_repo):
     assert body["answer"] == rag_service.NO_EVIDENCE_ANSWER
 
 
+def test_out_of_scope_question_returns_before_embedding_or_rag(client, monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("out-of-scope request must not enter the RAG pipeline")
+
+    monkeypatch.setattr(rag_service, "embed_query", unexpected)
+    body = client.post(
+        QUERY_URL,
+        json={**VALID_BODY, "question": "파이썬 코드 작성해줘"},
+    ).json()
+
+    assert body["sources"] == []
+    assert body["answer"] == "저는 여행자보험과 여행 중 사고 대처를 안내해 드려요. 이 질문은 도와드리기 어렵지만, 보험·약관이나 사고 대응은 도와드릴 수 있어요."
+
+
+def test_generated_forbidden_advice_is_replaced_and_sources_are_removed(client, fake_repo, monkeypatch):
+    fake_repo.hits = [make_hit("c1")]
+    monkeypatch.setattr(
+        rag_service, "_call_llm", lambda *args, **kwargs: "보험사에 이의 제기하세요. [근거 1]"
+    )
+
+    body = client.post(QUERY_URL, json=VALID_BODY).json()
+
+    assert "이의 제기하세요" not in body["answer"]
+    assert body["sources"] == []
+
+
 # document_id로 스코프가 걸려야 한다. 다른 약관이 섞이면 오답이 된다.
 #
 # policy_id를 쓰지 않는 이유: 백엔드에 policies 행을 만드는 코드가 없어 항상 null이고,
