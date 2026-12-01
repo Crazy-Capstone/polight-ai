@@ -62,6 +62,23 @@ def test_unregistered_request_accepts_null_trip_and_returns_contextual_reply(mon
     assert "[증권 등록하기]" not in response.answer
 
 
+@pytest.mark.parametrize("cta", ["[\uC99D\uAD8C\uD655\uC778\uD558\uAE30]", "[\uC99D\uAD8C \uB4F1\uB85D\uD558\uAE30]"])
+def test_generated_registration_button_is_rejected(monkeypatch, cta):
+    monkeypatch.setattr(
+        uninsured_chat, "generate_json",
+        lambda *args, **kwargs: _json_answer(f"안전하게 신고해 주세요. {cta}"),
+    )
+
+    result = uninsured_chat.answer_uninsured(
+        "\uD734\uB300\uD3F0\uC744 \uB3C4\uB09C\uB2F9\uD588\uC5B4\uC694.",
+        "UNREGISTERED",
+    )
+
+    assert cta not in result.answer
+    assert "[\uC99D\uAD8C\uD655\uC778\uD558\uAE30]" not in result.answer
+    assert "[\uC99D\uAD8C \uB4F1\uB85D\uD558\uAE30]" not in result.answer
+
+
 def test_unsafe_generated_amount_uses_reviewed_fallback(monkeypatch):
     monkeypatch.setattr(
         uninsured_chat, "generate_json",

@@ -234,7 +234,7 @@ _UNSAFE_ANSWER_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern i
     r"(?:필수 서류|반드시 제출|없으면 청구(?:가|할 수) 없|청구가 어려워)",
     r"(?:현재 위치|가까운|근처|주변|가장 가까운|거리|주소|지도 링크|구글맵)",
     r"(?:삼성화재|현대해상|메리츠|캐롯|한화손해보험|kb손해보험|db손해보험)",
-    r"(?:AI가 생성한 참고용|증권 등록하기|다시 올리기)",
+    r"(?:AI\uac00 \uc0dd\uc131\ud55c \ucc38\uace0\uc6a9|\[\s*\uc99d\uad8c\s*(?:\ud655\uc778|\ub4f1\ub85d)\ud558\uae30\s*\]|\uc99d\uad8c\s*\ub4f1\ub85d\ud558\uae30|\ub2e4\uc2dc \uc62c\ub9ac\uae30)",
 ))
 
 
