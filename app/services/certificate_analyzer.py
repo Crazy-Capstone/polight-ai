@@ -8,16 +8,17 @@
 
     POST /v2/files              업로드 -> file_id
     POST /v2/responses          잡 생성 -> job_id
-    GET  /v2/responses/{id}     completed 될 때까지 폴링
-    DELETE /v2/files/{id}       삭제
+    GET  /v2/responses/{id}     완료될 때까지 폴링
+    DELETE /v2/responses/{id}   작업 기록·결과 삭제
+    DELETE /v2/files/{id}       업로드 파일 삭제
 
-마지막 삭제가 중요하다. 문서에 "Files are retained server-side until explicitly
-deleted"라고 되어 있는데, 증권에는 피보험자 이름·생년월일·증권번호가 들어 있다.
-지우지 않으면 개인정보가 남는다. 그래서 성공하든 실패하든 지운다.
+작업 결과와 파일은 별도 데이터다. 성공·실패 경로에서 둘 다 삭제하고, 자동 만료는
+프로세스 강제 종료나 삭제 API 실패에 대비하는 안전망으로 설정한다.
 """
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 # 잡이 끝났다고 볼 수 있는 상태.
 TERMINAL = {"completed", "failed", "cancelled", "incomplete"}
+_retention_lock = threading.Lock()
+_configured_retention: set[tuple[str, int]] = set()
 
 
 class CertificateAnalysisError(AnalysisFailure):
@@ -95,6 +98,128 @@ def _wait(client: OpenAI, job, interval: float, timeout: float):
     return job
 
 
+def _ensure_agent_job_retention(client: OpenAI, settings) -> None:
+    """Workflow 작업 데이터 TTL을 한 프로세스에서 한 번 설정하고 확인한다.
+
+    Upstage의 expires_after는 Workflow 메타데이터 설정이다. 결과 삭제를 대신하지
+    않으며, 삭제 호출이 실패하거나 프로세스가 강제 종료된 경우를 위한 안전망이다.
+    """
+    if not isinstance(client, OpenAI):
+        return
+
+    agent_id = settings.upstage_agent_id
+    retention_seconds = settings.upstage_agent_job_retention_seconds
+    cache_key = (agent_id, retention_seconds)
+    if cache_key in _configured_retention:
+        return
+
+    with _retention_lock:
+        if cache_key in _configured_retention:
+            return
+        try:
+            updated = client.post(
+                f"/agents/{agent_id}",
+                cast_to=dict,
+                body={"expires_after": retention_seconds},
+            )
+            actual = updated.get("expires_after")
+            if actual != retention_seconds:
+                # 응답에 값이 없거나 다르면 GET으로 다시 확인한다.
+                current = client.get(f"/agents/{agent_id}", cast_to=dict)
+                actual = current.get("expires_after")
+            if actual == retention_seconds:
+                _configured_retention.add(cache_key)
+                logger.info(
+                    "Upstage 작업 결과 자동 만료 확인 (retention_seconds=%s)",
+                    retention_seconds,
+                )
+            else:
+                logger.error(
+                    "Upstage 작업 결과 자동 만료 확인 실패 (expected_seconds=%s)",
+                    retention_seconds,
+                )
+        except Exception as e:
+            # 명시 삭제는 계속 수행한다. TTL 설정 실패는 보안 운영 경보로 남긴다.
+            logger.error(
+                "Upstage 작업 결과 자동 만료 설정 실패 (error_type=%s)",
+                type(e).__name__,
+            )
+
+
+def _delete_job(client: OpenAI, job_id: str, known_status: str | None, settings) -> None:
+    """종료된 Agent 작업과 결과를 삭제한다. 진행 중이면 취소 후 종료를 기다린다."""
+    responses = getattr(client, "responses", None)
+    delete = getattr(responses, "delete", None)
+    if not callable(delete):
+        logger.error("Upstage 작업 결과 삭제 API를 사용할 수 없음 (job_id=%s)", job_id)
+        return
+
+    status = known_status
+    try:
+        if status not in TERMINAL:
+            current = responses.retrieve(job_id, include=["last"])
+            status = getattr(current, "status", None)
+
+        if status not in TERMINAL:
+            responses.cancel(job_id)
+            deadline = time.monotonic() + settings.certificate_cleanup_timeout
+            while status not in TERMINAL and time.monotonic() < deadline:
+                time.sleep(min(settings.certificate_poll_interval, 1.0))
+                current = responses.retrieve(job_id, include=["last"])
+                status = getattr(current, "status", None)
+
+        if status not in TERMINAL:
+            logger.error(
+                "Upstage 작업 종료 대기 후에도 결과 삭제 불가 (job_id=%s, status=%s)",
+                job_id,
+                status or "unknown",
+            )
+            return
+
+        _delete_remote_resource(
+            lambda: delete(job_id),
+            resource="작업 결과",
+            resource_id=job_id,
+        )
+    except Exception as e:
+        logger.error(
+            "Upstage 작업 결과 삭제 실패 (job_id=%s, error_type=%s)",
+            job_id,
+            type(e).__name__,
+        )
+
+
+def _delete_remote_resource(operation, resource: str, resource_id: str) -> bool:
+    """일시적인 네트워크·서버 오류에 한해 삭제 요청을 제한적으로 재시도한다."""
+    for attempt in range(1, 4):
+        try:
+            operation()
+            logger.info("Upstage %s 삭제 완료 (id=%s)", resource, resource_id)
+            return True
+        except Exception as e:
+            status_code = getattr(e, "status_code", None)
+            if status_code == 404:
+                # 직전 요청이 서버에서 처리됐지만 응답만 유실된 경우도 삭제 완료로 본다.
+                logger.info("Upstage %s가 이미 삭제됨 (id=%s)", resource, resource_id)
+                return True
+
+            retryable = status_code is None or status_code == 429 or status_code >= 500
+            if retryable and attempt < 3:
+                time.sleep(0.5 * attempt)
+                continue
+
+            logger.error(
+                "Upstage %s 삭제 실패 (id=%s, attempt=%s, status=%s, error_type=%s)",
+                resource,
+                resource_id,
+                attempt,
+                status_code or "unknown",
+                type(e).__name__,
+            )
+            return False
+    return False
+
+
 def _read_output(job) -> dict:
     """최종 단계의 output_text를 파싱한다.
 
@@ -124,15 +249,20 @@ def analyze_certificate(pdf_path: Path, client: OpenAI | None = None) -> dict:
     settings = get_settings()
     client = client or _client()
 
+    _ensure_agent_job_retention(client, settings)
+
     try:
         with pdf_path.open("rb") as f:
+            # 현재 Upstage 파일 업로드 API 명세에서 expires_after는 미지원으로
+            # 안내되어 있다. 파일 보관은 아래 finally의 명시 삭제로 처리한다.
             uploaded = client.files.create(file=f, purpose="user_data")
     except Exception as e:
         raise CertificateAnalysisError(
             f"증권 업로드 실패 (error_type={type(e).__name__})"
         ) from None
-    logger.info("증권 업로드 완료: %s (%s)", uploaded.id, pdf_path.name)
+    logger.info("증권 업로드 완료 (file_id=%s)", uploaded.id)
 
+    job = None
     try:
         params = {
             "model": settings.upstage_agent_id,
@@ -175,13 +305,13 @@ def analyze_certificate(pdf_path: Path, client: OpenAI | None = None) -> dict:
         ) from None
 
     finally:
-        # 증권에는 이름·생년월일·증권번호가 들어 있다. 업로드한 파일은 지울 때까지
-        # 남으므로 반드시 지운다. 삭제 실패로 분석 결과를 버릴 수는 없으니 예외는 삼킨다.
-        try:
-            client.files.delete(uploaded.id)
-            logger.info("업로드한 증권 삭제: %s", uploaded.id)
-        except Exception as e:
-            logger.warning(
-                "업로드한 증권 삭제 실패 (file_id=%s, error_type=%s). 콘솔에서 확인하십시오.",
-                uploaded.id, type(e).__name__,
-            )
+        # 실행 결과에는 추출된 개인정보가 들어갈 수 있으므로 작업 결과를 먼저 지운다.
+        if job is not None:
+            _delete_job(client, job.id, getattr(job, "status", None), settings)
+
+        # 파일은 작업 결과와 별도 보관이므로 따로 삭제한다.
+        _delete_remote_resource(
+            lambda: client.files.delete(uploaded.id),
+            resource="업로드 파일",
+            resource_id=uploaded.id,
+        )

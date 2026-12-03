@@ -49,6 +49,7 @@ class FakeResponses:
     def __init__(self, job):
         self._job = job
         self.create_params = None
+        self.deleted = []
 
     def create(self, **params):
         self.create_params = params
@@ -56,6 +57,9 @@ class FakeResponses:
 
     def retrieve(self, job_id, include=None):
         return self._job.advance()
+
+    def delete(self, job_id):
+        self.deleted.append(job_id)
 
 
 class FakeClient:
@@ -115,6 +119,7 @@ def test_deletes_uploaded_file(tmp_path, settings, fast_poll):
     analyze_certificate(pdf, client=client)
 
     assert client.files.deleted == ["file_1"], "업로드한 증권이 서버에 남는다"
+    assert client.responses.deleted == ["job_1"], "Upstage 작업 결과가 서버에 남는다"
 
 
 # 실패했을 때가 더 중요하다. 성공 경로만 지우면 실패한 증권이 계속 쌓인다.
@@ -128,6 +133,7 @@ def test_deletes_uploaded_file_even_on_failure(tmp_path, settings, fast_poll):
         analyze_certificate(pdf, client=client)
 
     assert client.files.deleted == ["file_1"]
+    assert client.responses.deleted == ["job_1"]
 
 
 def test_failed_job_raises_with_studio_hint(tmp_path, settings, fast_poll):

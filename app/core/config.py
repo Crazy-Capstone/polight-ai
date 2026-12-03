@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -108,6 +109,12 @@ class Settings(BaseSettings):
     # 폴링 설정. 증권은 1~2페이지라 대개 수십 초 안에 끝난다.
     certificate_poll_interval: float = 2.0
     certificate_timeout: float = 180.0
+
+    # Upstage Agent 작업 결과 자동 만료 백업 기간(초).
+    # 증권 업로드 파일은 현재 API 명세에서 자동 만료 미지원이므로 삭제 API를 호출한다.
+    # 하루는 법정 보관기간이 아니라 삭제 실패·프로세스 종료에 대비하는 운영 기본값이다.
+    upstage_agent_job_retention_seconds: int = Field(default=86400, ge=1)
+    certificate_cleanup_timeout: float = Field(default=30.0, gt=0)
 
     # 임베딩 모델 비교용. 없으면 해당 벤더는 비교에서 자동으로 빠진다.
     qwen_api_key: str = ""
